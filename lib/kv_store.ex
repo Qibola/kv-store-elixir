@@ -19,7 +19,7 @@ defmodule KvStore do
       iex> KvStore.get(:missing)
       :error
   """
-  def get(server \\ @server, key), do: GenServer.call(server, {:get, key})
+  def get(server \\ @server, key), do: KvStore.Server.read(server, key)
 
   @doc "Stores `value` under `key`, replacing any previous value."
   def put(server \\ @server, key, value), do: GenServer.call(server, {:put, key, value})

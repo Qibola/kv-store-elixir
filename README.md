@@ -34,15 +34,22 @@ KvStore.put(pid, "a", 1)
 
 ## How it works
 
-`KvStore.Server` is a GenServer that keeps the data in a plain map. Calls
-go through its mailbox one at a time, so there are no races between
-writers. The trade-off is that reads queue behind writes; a later step
-moves reads to ETS.
+`KvStore.Server` is a GenServer that owns a `:protected` ETS table.
+Writes (`put`, `delete`) go through its mailbox one at a time, so the
+server is the only writer and there are no races between writers.
+
+Reads skip the mailbox. When the server is registered under an atom name
+(the default store is `KvStore.Server`), its table gets the same name and
+`KvStore.get/2` calls `:ets.lookup/2` in the caller's own process, so many
+readers can work at once without queueing behind writes. A write replies
+only after it has updated the table, so you always read your own writes.
+An unnamed server (a bare pid) has no table name to look up, so reads
+through a pid fall back to a call to the server.
 
 ## Roadmap
 
 - [x] Scaffold + GenServer get/put/delete
-- [ ] ETS-backed reads
+- [x] ETS-backed reads
 - [ ] Key expiry
 - [ ] Supervision + crash tests
 - [ ] TCP server (bound to 127.0.0.1)
