@@ -8,13 +8,22 @@ defmodule KvStore.Server do
   registered under a name, the table gets the same name and `read/2`
   looks keys up directly, without messaging the server. Use the functions
   in `KvStore` rather than calling this module directly.
+
+  Each row is `{key, value, expires_at}`, where `expires_at` is a
+  monotonic time in milliseconds or `:infinity`. Reads treat an expired
+  row as missing, and the server deletes expired rows on a timer.
   """
 
   use GenServer
 
+  @default_sweep_interval 1_000
+
   @doc """
   Starts the server. Pass `name: nil` for an unnamed process (handy in
   tests); by default it registers as `KvStore.Server`.
+
+  `:sweep_interval` sets how often, in milliseconds, expired keys are
+  deleted from the table (default #{@default_sweep_interval}).
   """
   def start_link(opts \\ []) do
     {name, opts} = Keyword.pop(opts, :name, __MODULE__)
@@ -32,24 +41,35 @@ defmodule KvStore.Server do
   def read(server, key) when is_atom(server), do: lookup(server, key)
   def read(server, key), do: GenServer.call(server, {:get, key})
 
+  defp now, do: System.monotonic_time(:millisecond)
+
   @impl true
   def init(opts) do
-    {:ok, new_table(opts[:table_name])}
+    interval = Keyword.get(opts, :sweep_interval, @default_sweep_interval)
+    schedule_sweep(interval)
+    {:ok, %{table: new_table(opts[:table_name]), sweep_interval: interval}}
   end
 
   @impl true
-  def handle_call({:get, key}, _from, table) do
-    {:reply, lookup(table, key), table}
+  def handle_call({:get, key}, _from, state) do
+    {:reply, lookup(state.table, key), state}
   end
 
-  def handle_call({:put, key, value}, _from, table) do
-    true = :ets.insert(table, {key, value})
-    {:reply, :ok, table}
+  def handle_call({:put, key, value, ttl}, _from, state) do
+    true = :ets.insert(state.table, {key, value, expires_at(ttl)})
+    {:reply, :ok, state}
   end
 
-  def handle_call({:delete, key}, _from, table) do
-    true = :ets.delete(table, key)
-    {:reply, :ok, table}
+  def handle_call({:delete, key}, _from, state) do
+    true = :ets.delete(state.table, key)
+    {:reply, :ok, state}
+  end
+
+  @impl true
+  def handle_info(:sweep, state) do
+    sweep(state.table)
+    schedule_sweep(state.sweep_interval)
+    {:noreply, state}
   end
 
   # Only a plain atom name can double as an ETS table name; nil and
@@ -61,8 +81,27 @@ defmodule KvStore.Server do
 
   defp lookup(table, key) do
     case :ets.lookup(table, key) do
-      [{_key, value}] -> {:ok, value}
+      [{_key, value, expires_at}] -> if live?(expires_at, now()), do: {:ok, value}, else: :error
       [] -> :error
     end
   end
+
+  defp expires_at(:infinity), do: :infinity
+  defp expires_at(ttl), do: now() + ttl
+
+  # Integers sort before atoms in Erlang term order, so :infinity is
+  # always later than any timestamp.
+  defp live?(expires_at, now), do: expires_at > now
+
+  # Deletes every row whose expires_at is a number not after now.
+  defp sweep(table) do
+    spec = [
+      {{:_, :_, :"$1"}, [{:is_integer, :"$1"}, {:"=<", :"$1", now()}], [true]}
+    ]
+
+    :ets.select_delete(table, spec)
+  end
+
+  defp schedule_sweep(:infinity), do: :ok
+  defp schedule_sweep(interval), do: Process.send_after(self(), :sweep, interval)
 end
