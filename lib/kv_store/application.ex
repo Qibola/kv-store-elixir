@@ -6,8 +6,8 @@ defmodule KvStore.Application do
   @impl true
   def start(_type, _args) do
     children = [
-      # The default store, registered as KvStore.Server.
-      KvStore.Server
+      # The default store: its server and table are named KvStore.Server.
+      KvStore.Store
     ]
 
     opts = [strategy: :one_for_one, name: KvStore.Supervisor]

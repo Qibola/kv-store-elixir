@@ -24,6 +24,10 @@ defmodule KvStore.Server do
 
   `:sweep_interval` sets how often, in milliseconds, expired keys are
   deleted from the table (default #{@default_sweep_interval}).
+
+  `:keeper` names a `KvStore.TableKeeper` to take the table from, so the
+  data outlives this process. `KvStore.Store` sets it; without it the
+  server creates its own table, which dies with the server.
   """
   def start_link(opts \\ []) do
     {name, opts} = Keyword.pop(opts, :name, __MODULE__)
@@ -47,7 +51,14 @@ defmodule KvStore.Server do
   def init(opts) do
     interval = Keyword.get(opts, :sweep_interval, @default_sweep_interval)
     schedule_sweep(interval)
-    {:ok, %{table: new_table(opts[:table_name]), sweep_interval: interval}}
+
+    table =
+      case opts[:keeper] do
+        nil -> new_table(opts[:table_name])
+        keeper -> KvStore.TableKeeper.claim(keeper)
+      end
+
+    {:ok, %{table: table, sweep_interval: interval}}
   end
 
   @impl true
@@ -72,12 +83,21 @@ defmodule KvStore.Server do
     {:noreply, state}
   end
 
-  # Only a plain atom name can double as an ETS table name; nil and
-  # {:via, ...} or {:global, ...} names get an unnamed table.
-  defp new_table(name) when is_atom(name) and not is_nil(name),
-    do: :ets.new(name, [:set, :protected, :named_table, read_concurrency: true])
+  # Sent when the keeper hands over the table; ownership is already ours.
+  def handle_info({:"ETS-TRANSFER", table, _from, :claimed}, %{table: table} = state),
+    do: {:noreply, state}
 
-  defp new_table(_name), do: :ets.new(__MODULE__, [:set, :protected, read_concurrency: true])
+  @doc false
+  # Creates a store table. Only a plain atom name can double as an ETS
+  # table name; nil and {:via, ...} or {:global, ...} names get an
+  # unnamed table. `extra` adds ETS options, such as an heir.
+  def new_table(name, extra \\ [])
+
+  def new_table(name, extra) when is_atom(name) and not is_nil(name),
+    do: :ets.new(name, [:set, :protected, :named_table, read_concurrency: true] ++ extra)
+
+  def new_table(_name, extra),
+    do: :ets.new(__MODULE__, [:set, :protected, read_concurrency: true] ++ extra)
 
   defp lookup(table, key) do
     case :ets.lookup(table, key) do

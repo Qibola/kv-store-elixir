@@ -70,11 +70,31 @@ TTL passes. The server also sweeps the table on a timer (every second by
 default, set with `:sweep_interval`) and deletes expired rows with one
 `:ets.select_delete/2`, so keys nobody reads again still free their memory.
 
+### Supervision
+
+An ETS table dies with the process that owns it, so a plain server crash
+would lose every key. Each store is therefore a small supervision tree,
+`KvStore.Store`, with two children under `:rest_for_one`:
+
+1. `KvStore.TableKeeper` creates the table, makes itself the table's
+   *heir*, and hands ownership to the server.
+2. `KvStore.Server` claims the table from the keeper when it starts.
+
+If the server crashes, ETS gives the table back to the keeper, the
+supervisor restarts only the server, and the new server claims the same
+table, so no data is lost. Reads by name keep working in between, since
+the table never goes away. If the keeper itself crashes, the server is
+restarted after it with a fresh, empty table.
+
+Start your own store under a supervisor with
+`{KvStore.Store, name: :my_store}`. A bare `KvStore.Server` still works on
+its own, but then its data dies with it.
+
 ## Roadmap
 
 - [x] Scaffold + GenServer get/put/delete
 - [x] ETS-backed reads
 - [x] Key expiry
-- [ ] Supervision + crash tests
+- [x] Supervision + crash tests
 - [ ] TCP server (bound to 127.0.0.1)
 - [ ] Disk snapshots + polish
