@@ -49,6 +49,44 @@ KvStore.get(:session)
 
 A plain `put` stores a key with no expiry and clears any earlier TTL.
 
+### Over TCP
+
+Set `KV_STORE_PORT` to serve the default store over TCP. The listener
+binds to 127.0.0.1 only, so it is never reachable from other machines:
+
+```
+KV_STORE_PORT=4040 mix run --no-halt
+```
+
+Then, from another terminal, talk to it one line per request:
+
+```
+$ nc 127.0.0.1 4040
+PUT greeting hello world
+OK
+GET greeting
+VALUE hello world
+PUTEX session 5000 abc
+OK
+DELETE greeting
+OK
+GET greeting
+NOT_FOUND
+```
+
+| Request | Reply |
+| --- | --- |
+| `PING` | `PONG` |
+| `GET <key>` | `VALUE <value>` or `NOT_FOUND` |
+| `PUT <key> <value>` | `OK` |
+| `PUTEX <key> <ttl_ms> <value>` | `OK` |
+| `DELETE <key>` | `OK` |
+
+Command words are case-insensitive. Keys cannot contain spaces; the value
+is the rest of the line. Keys and values sent over TCP are strings, so
+`GET greeting` over TCP and `KvStore.get(:greeting)` are different keys.
+A bad request gets `ERROR <reason>` and the connection stays open.
+
 ## How it works
 
 `KvStore.Server` is a GenServer that owns a `:protected` ETS table.
@@ -90,11 +128,24 @@ Start your own store under a supervisor with
 `{KvStore.Store, name: :my_store}`. A bare `KvStore.Server` still works on
 its own, but then its data dies with it.
 
+### TCP server
+
+`KvStore.TcpServer` listens with `:gen_tcp` in `packet: :line` mode, so
+each `recv` returns one whole request line. A linked acceptor process
+loops on `accept`; each client then gets its own process under the
+`KvStore.ConnectionSupervisor` `Task.Supervisor`, which owns the socket
+and answers one reply per line until the client disconnects. A slow or
+crashing client never blocks the listener or other clients.
+
+Parsing lives in `KvStore.Protocol` as a pure function, so most protocol
+tests need no socket. The socket tests start their own listener with
+`port: 0` and read the ephemeral port back with `KvStore.TcpServer.port/1`.
+
 ## Roadmap
 
 - [x] Scaffold + GenServer get/put/delete
 - [x] ETS-backed reads
 - [x] Key expiry
 - [x] Supervision + crash tests
-- [ ] TCP server (bound to 127.0.0.1)
+- [x] TCP server (bound to 127.0.0.1)
 - [ ] Disk snapshots + polish
