@@ -23,5 +23,5 @@ erl_crash.dump
 kv_store-*.tar
 
 
-# Local data such as future disk snapshots.
+# Local data such as disk snapshots.
 /data/

@@ -17,7 +17,9 @@ defmodule KvStore.Store do
 
   @doc """
   Starts the store's supervisor. Takes `:name` (an atom) plus any
-  `KvStore.Server` options, such as `:sweep_interval`.
+  `KvStore.Server` options, such as `:sweep_interval` or
+  `:snapshot_path`. With a snapshot path the keeper loads the snapshot
+  when it creates the table, and the server saves it.
   """
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, KvStore.Server)
@@ -30,7 +32,7 @@ defmodule KvStore.Store do
     keeper = Module.concat(name, Keeper)
 
     children = [
-      {KvStore.TableKeeper, name: keeper, table_name: name},
+      {KvStore.TableKeeper, name: keeper, table_name: name, snapshot_path: opts[:snapshot_path]},
       {KvStore.Server, Keyword.merge(opts, name: name, keeper: keeper)}
     ]
 

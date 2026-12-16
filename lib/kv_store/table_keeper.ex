@@ -14,10 +14,12 @@ defmodule KvStore.TableKeeper do
 
   @doc """
   Starts the keeper. `:table_name` names the ETS table (an atom, or `nil`
-  for an unnamed table); `:name` registers the keeper process.
+  for an unnamed table); `:name` registers the keeper process. With
+  `:snapshot_path`, the new table is filled from that snapshot file, if
+  it exists.
   """
   def start_link(opts) do
-    GenServer.start_link(__MODULE__, opts[:table_name], name: Keyword.fetch!(opts, :name))
+    GenServer.start_link(__MODULE__, opts, name: Keyword.fetch!(opts, :name))
   end
 
   @doc """
@@ -27,8 +29,13 @@ defmodule KvStore.TableKeeper do
   def claim(keeper), do: GenServer.call(keeper, :claim)
 
   @impl true
-  def init(table_name) do
-    {:ok, KvStore.Server.new_table(table_name, [{:heir, self(), :returned}])}
+  def init(opts) do
+    table = KvStore.Server.new_table(opts[:table_name], [{:heir, self(), :returned}])
+
+    case KvStore.Server.load_snapshot(table, opts[:snapshot_path]) do
+      {:ok, table} -> {:ok, table}
+      {:error, reason} -> {:stop, reason}
+    end
   end
 
   @impl true

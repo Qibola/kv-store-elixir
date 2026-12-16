@@ -52,4 +52,11 @@ defmodule KvStore do
 
   @doc "Removes `key`. Deleting a missing key is not an error."
   def delete(server \\ @server, key), do: GenServer.call(server, {:delete, key})
+
+  @doc """
+  Saves the store to its `:snapshot_path` now. Returns `{:ok, count}`
+  with the number of keys written, or `{:error, :no_snapshot_path}` if the
+  store was started without one.
+  """
+  def snapshot(server \\ @server), do: GenServer.call(server, :snapshot)
 end

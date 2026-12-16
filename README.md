@@ -87,6 +87,30 @@ is the rest of the line. Keys and values sent over TCP are strings, so
 `GET greeting` over TCP and `KvStore.get(:greeting)` are different keys.
 A bad request gets `ERROR <reason>` and the connection stays open.
 
+### Snapshots
+
+Set `KV_STORE_SNAPSHOT` to a file path to keep the default store across
+restarts. The store loads the file on start, saves it every 30 seconds,
+and saves once more on a clean shutdown (`data/` is in `.gitignore`):
+
+```
+KV_STORE_SNAPSHOT=data/kv.snapshot KV_STORE_PORT=4040 mix run --no-halt
+```
+
+You can also save on demand. For your own stores, pass the same options
+to `KvStore.Store`:
+
+```elixir
+KvStore.snapshot()
+#=> {:ok, 2}
+
+{KvStore.Store,
+ name: :my_store, snapshot_path: "data/my_store.snapshot", snapshot_interval: 10_000}
+```
+
+Without a snapshot path, `KvStore.snapshot/1` returns
+`{:error, :no_snapshot_path}` and the store lives in memory only.
+
 ## How it works
 
 `KvStore.Server` is a GenServer that owns a `:protected` ETS table.
@@ -141,6 +165,24 @@ Parsing lives in `KvStore.Protocol` as a pure function, so most protocol
 tests need no socket. The socket tests start their own listener with
 `port: 0` and read the ephemeral port back with `KvStore.TcpServer.port/1`.
 
+### Disk snapshots
+
+`KvStore.Snapshot` writes the table with `:erlang.term_to_binary/1`.
+Expiry deadlines are monotonic times, which mean nothing in a new VM, so
+the file stores each key's *remaining* TTL and loading turns it back into
+a deadline on the new clock. Expired keys are left out. Each save writes a
+temporary file and renames it over the old one, so a crash mid-write
+never leaves a half-written snapshot.
+
+In a `KvStore.Store`, the keeper loads the snapshot when it creates the
+table, not the server. A server that restarts after a crash gets the live
+table back from the keeper, so it never rolls back to an older snapshot.
+The server traps exits so a supervisor shutdown runs `terminate/2`, which
+saves a final snapshot; a crash skips that, since the keeper still holds
+the data. A snapshot that exists but can't be read stops the store from
+starting, rather than starting empty and later overwriting it. Only load
+snapshots you wrote yourself: decoding a file can create atoms.
+
 ## Roadmap
 
 - [x] Scaffold + GenServer get/put/delete
@@ -148,4 +190,4 @@ tests need no socket. The socket tests start their own listener with
 - [x] Key expiry
 - [x] Supervision + crash tests
 - [x] TCP server (bound to 127.0.0.1)
-- [ ] Disk snapshots + polish
+- [x] Disk snapshots + polish

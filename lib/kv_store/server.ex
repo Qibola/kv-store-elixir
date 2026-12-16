@@ -16,6 +16,8 @@ defmodule KvStore.Server do
 
   use GenServer
 
+  require Logger
+
   @default_sweep_interval 1_000
 
   @doc """
@@ -28,6 +30,13 @@ defmodule KvStore.Server do
   `:keeper` names a `KvStore.TableKeeper` to take the table from, so the
   data outlives this process. `KvStore.Store` sets it; without it the
   server creates its own table, which dies with the server.
+
+  `:snapshot_path` names a file to save the table to (see
+  `KvStore.Snapshot`). A server without a keeper loads it on start (with
+  a keeper, the keeper loads it when it creates the table). The server
+  saves it on `KvStore.snapshot/1`, on a clean shutdown, and every
+  `:snapshot_interval` milliseconds if that is set (default `:infinity`,
+  no timer).
   """
   def start_link(opts \\ []) do
     {name, opts} = Keyword.pop(opts, :name, __MODULE__)
@@ -50,15 +59,46 @@ defmodule KvStore.Server do
   @impl true
   def init(opts) do
     interval = Keyword.get(opts, :sweep_interval, @default_sweep_interval)
-    schedule_sweep(interval)
+    snapshot_path = opts[:snapshot_path]
+    snapshot_interval = Keyword.get(opts, :snapshot_interval, :infinity)
 
-    table =
+    table_result =
       case opts[:keeper] do
-        nil -> new_table(opts[:table_name])
-        keeper -> KvStore.TableKeeper.claim(keeper)
+        nil -> new_table(opts[:table_name]) |> load_snapshot(snapshot_path)
+        keeper -> {:ok, KvStore.TableKeeper.claim(keeper)}
       end
 
-    {:ok, %{table: table, sweep_interval: interval}}
+    case table_result do
+      {:ok, table} ->
+        # Trap exits so a supervisor shutdown runs terminate/2 and saves.
+        if snapshot_path, do: Process.flag(:trap_exit, true)
+        schedule_sweep(interval)
+        schedule_snapshot(snapshot_path && snapshot_interval)
+
+        {:ok,
+         %{
+           table: table,
+           sweep_interval: interval,
+           snapshot_path: snapshot_path,
+           snapshot_interval: snapshot_interval
+         }}
+
+      {:error, reason} ->
+        {:stop, reason}
+    end
+  end
+
+  @doc false
+  # Loads a snapshot into a freshly created table. A snapshot that exists
+  # but can't be read stops startup, rather than starting empty and later
+  # overwriting it.
+  def load_snapshot(table, nil), do: {:ok, table}
+
+  def load_snapshot(table, path) do
+    case KvStore.Snapshot.load(table, path) do
+      {:ok, _count} -> {:ok, table}
+      {:error, reason} -> {:error, {:snapshot_load_failed, path, reason}}
+    end
   end
 
   @impl true
@@ -76,6 +116,14 @@ defmodule KvStore.Server do
     {:reply, :ok, state}
   end
 
+  def handle_call(:snapshot, _from, %{snapshot_path: nil} = state) do
+    {:reply, {:error, :no_snapshot_path}, state}
+  end
+
+  def handle_call(:snapshot, _from, state) do
+    {:reply, KvStore.Snapshot.save(state.table, state.snapshot_path), state}
+  end
+
   @impl true
   def handle_info(:sweep, state) do
     sweep(state.table)
@@ -83,9 +131,34 @@ defmodule KvStore.Server do
     {:noreply, state}
   end
 
+  def handle_info(:snapshot, state) do
+    case KvStore.Snapshot.save(state.table, state.snapshot_path) do
+      {:ok, _count} -> :ok
+      {:error, reason} -> Logger.warning("kv_store snapshot failed: #{inspect(reason)}")
+    end
+
+    schedule_snapshot(state.snapshot_interval)
+    {:noreply, state}
+  end
+
   # Sent when the keeper hands over the table; ownership is already ours.
   def handle_info({:"ETS-TRANSFER", table, _from, :claimed}, %{table: table} = state),
     do: {:noreply, state}
+
+  # Trapped exit from the supervisor (or another linked process): stop.
+  def handle_info({:EXIT, _pid, reason}, state), do: {:stop, reason, state}
+
+  # Saves a final snapshot on a clean stop. A crash skips it, since the
+  # table survives in the keeper anyway.
+  @impl true
+  def terminate(reason, %{snapshot_path: path} = state) when is_binary(path) do
+    if clean_exit?(reason), do: KvStore.Snapshot.save(state.table, path)
+    :ok
+  end
+
+  def terminate(_reason, _state), do: :ok
+
+  defp clean_exit?(reason), do: reason in [:normal, :shutdown] or match?({:shutdown, _}, reason)
 
   @doc false
   # Creates a store table. Only a plain atom name can double as an ETS
@@ -124,4 +197,7 @@ defmodule KvStore.Server do
 
   defp schedule_sweep(:infinity), do: :ok
   defp schedule_sweep(interval), do: Process.send_after(self(), :sweep, interval)
+
+  defp schedule_snapshot(interval) when interval in [nil, :infinity], do: :ok
+  defp schedule_snapshot(interval), do: Process.send_after(self(), :snapshot, interval)
 end
